@@ -51,6 +51,7 @@ jobs:
       - name: Check the latest scheduled run of each workflow and maintain alerts
         run: |
           set -eu
+          issues_enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')
           now=$(date -u +%s)
           for entry in $WATCHED; do
             workflow=${entry%%:*}
@@ -94,6 +95,14 @@ jobs:
                 "$kind" "$url" "$label" "$conclusion" "$created" "${failed:-- none reported}")
             elif [ -n "$hours" ] && [ "$(( now - $(date -u -d "$created" +%s) ))" -gt "$(( hours * 3600 ))" ]; then
               problem="The last scheduled run of $label on main ($url, $created) is older than $hours hours; the schedule may have stopped."
+            fi
+
+            if [ "$issues_enabled" = false ]; then
+              if [ -n "$problem" ]; then
+                echo "::warning::Nightly watchdog found a problem but repository issues are disabled; see the job summary."
+                printf '### %s\n\n%s\n\n' "$title" "$problem" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              continue
             fi
 
             issue=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
@@ -151,6 +160,14 @@ jobs:
           fi
           findings=$(grep -E '^vuln-gate: (BLOCKING|WARNING) ' "$gate" |
             sed -E 's/^vuln-gate: (BLOCKING|WARNING) /- /; s/ \(target unchanged; not blocking\)$//' || true)
+          issues_enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')
+          if [ "$issues_enabled" = false ]; then
+            if [ -n "$findings" ]; then
+              echo "::warning::The vulnerability gate found issues but repository issues are disabled; see the job summary."
+              printf '### Security remediation\n\nGate run: %s\n\n%s\n' "$RUN_URL" "$findings" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
           title="[security-remediation] Unwaived fixable HIGH/CRITICAL vulnerabilities on main"
           marker="<!-- security-remediation run $RUN_ID -->"
           # The newest issue of this title, open or closed, records the run
